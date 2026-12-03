@@ -60,7 +60,8 @@ enum class PageTheme(val label: String, val paper: Color, val ink: Color) {
 }
 
 /** Library top-left switch. */
-enum class Shelf(val label: String) { LIBRARY("Library"), COMPLETED("Completed") }
+/** ONLINE: what the saved catalogs hold (Suwayomi, Calibre…); shown only when there are catalogs. */
+enum class Shelf(val label: String) { LIBRARY("Library"), COMPLETED("Completed"), ONLINE("Online") }
 
 /** How the library list is built: the flat list (ALL) or one of the groupings. */
 enum class LibraryView(val label: String) { ALL("All"), AUTHORS("Author"), SERIES("Series"), TYPE("Type"), GENRE("Genre") }
@@ -97,6 +98,12 @@ enum class LibraryChip(val label: String, val sort: SortOrder? = null, val view:
 /** First-run tutorial steps, shown once each, in this order. */
 enum class TutorialStep { ADD_BOOKS, OPEN_BOOK, OPEN_MENU, CHOOSE_MODE }
 
+/** Where manga info comes from. BEST asks every source and keeps the best match. */
+enum class MangaSource(val label: String) { BEST("Best match"), ANILIST("AniList"), MANGAUPDATES("MangaUpdates") }
+
+/** Where comic info comes from (each needs the user's own key / token). BEST: every one set up. */
+enum class ComicSource(val label: String) { BEST("Best match"), METRON("Metron"), COMICVINE("ComicVine") }
+
 /** Persistent user settings (SharedPreferences), observable by Compose. */
 class Settings(private val prefs: SharedPreferences) {
 
@@ -128,6 +135,64 @@ class Settings(private val prefs: SharedPreferences) {
     fun updateShowHeader(show: Boolean) {
         showHeader = show
         prefs.edit().putBoolean("show_header", show).apply()
+    }
+
+    /**
+     * Watched folders (SAF tree URIs). Each one is scanned again when the app comes back and
+     * every [WATCH_INTERVAL_MIN] minutes while it is open: new books are added, deleted files
+     * leave the library, changed files are read again.
+     */
+    var watchedFolders by mutableStateOf(prefs.getStringSet("watched_folders", emptySet())!!.toSet())
+        private set
+
+    /** Refresh the watched folders automatically (off = only with "Refresh now"). */
+    var autoRefreshFolders by mutableStateOf(prefs.getBoolean("auto_refresh_folders", true))
+        private set
+
+    fun addWatchedFolder(uri: String) {
+        if (uri in watchedFolders) return
+        watchedFolders = watchedFolders + uri
+        prefs.edit().putStringSet("watched_folders", watchedFolders).apply()
+    }
+
+    fun removeWatchedFolder(uri: String) {
+        watchedFolders = watchedFolders - uri
+        prefs.edit().putStringSet("watched_folders", watchedFolders).apply()
+    }
+
+    fun updateAutoRefreshFolders(on: Boolean) {
+        autoRefreshFolders = on
+        prefs.edit().putBoolean("auto_refresh_folders", on).apply()
+    }
+
+    /** Volumes / chapters kept downloaded ahead of the reader, per catalog series (0: off). */
+    var downloadAhead by mutableStateOf(prefs.getInt("download_ahead", 0))
+        private set
+
+    fun updateDownloadAhead(n: Int) {
+        downloadAhead = n
+        prefs.edit().putInt("download_ahead", n).apply()
+    }
+
+    /**
+     * Finished volumes / chapters (downloaded from a catalog) removed automatically, except the
+     * N last finished: -1 off, 0 all of them, 1 all but the last, 2 all but the last two.
+     */
+    var removeFinished by mutableStateOf(prefs.getInt("remove_finished", -1))
+        private set
+
+    fun updateRemoveFinished(n: Int) {
+        removeFinished = n
+        prefs.edit().putInt("remove_finished", n).apply()
+    }
+
+    /** "Remove finished" also deletes the files of watched folders (Mihon's downloads…). Off: catalog downloads only. */
+    var removeFromFolders by mutableStateOf(prefs.getBoolean("remove_from_folders", false))
+        private set
+
+    fun updateRemoveFromFolders(on: Boolean) {
+        removeFromFolders = on
+        prefs.edit().putBoolean("remove_from_folders", on).apply()
     }
 
     /** How long to press and hold a page to open the menu. */
@@ -557,6 +622,22 @@ class Settings(private val prefs: SharedPreferences) {
         prefs.edit().putBoolean("lookup_online", on).apply()
     }
 
+    var mangaSource by mutableStateOf(enumPref("manga_source", MangaSource.BEST))
+        private set
+
+    fun updateMangaSource(s: MangaSource) {
+        mangaSource = s
+        prefs.edit().putString("manga_source", s.name).apply()
+    }
+
+    var comicSource by mutableStateOf(enumPref("comic_source", ComicSource.BEST))
+        private set
+
+    fun updateComicSource(s: ComicSource) {
+        comicSource = s
+        prefs.edit().putString("comic_source", s.name).apply()
+    }
+
     // ---- bookmark colour (one for all books) --------------------------------------------
 
     /** ARGB of the bookmark ribbon (and the current page number in the library). */
@@ -593,6 +674,8 @@ class Settings(private val prefs: SharedPreferences) {
         runCatching { enumValueOf<T>(prefs.getString(key, null) ?: "") }.getOrDefault(default)
 
     companion object {
+        /** Watched folders are scanned again this often while the app is open. */
+        const val WATCH_INTERVAL_MIN = 15L
         const val DEFAULT_FONT_PT = 10f
         const val MIN_FONT_PT = 6f
         const val MAX_FONT_PT = 24f
