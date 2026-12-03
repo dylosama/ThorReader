@@ -283,7 +283,11 @@ class ReaderSession(private val app: ThorApp, initialBook: Book) {
         val at = System.currentTimeMillis()
         book = book.copy(completedAt = at)
         val id = book.id
-        app.scope.launch(Dispatchers.IO + NonCancellable) { app.db.books().setCompleted(id, at) }
+        app.scope.launch(Dispatchers.IO + NonCancellable) {
+            app.db.books().setCompleted(id, at)
+            // The next volumes / chapters, while reading the end of this one.
+            launch(Dispatchers.Main) { app.online.autoManage("reached the end") }
+        }
         Log.i(TAG, "Completed '${book.title}' (last page reached)")
     }
 
@@ -1231,6 +1235,7 @@ class ReaderSession(private val app: ThorApp, initialBook: Book) {
         }
         savePosition()
         app.progressSync.flush("book closed")
+        app.tracking.bookClosed(book, "book closed")
         showStatus(null)
         scope.cancel()
         // Read on the engine thread: an open still running there finishes first and sets it.
