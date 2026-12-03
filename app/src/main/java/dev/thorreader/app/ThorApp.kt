@@ -62,6 +62,21 @@ class ThorApp : Application() {
     /** The catalog being browsed (over the library), or null. */
     var browsing by mutableStateOf<dev.thorreader.app.opds.Catalog?>(null)
 
+    /** Where the catalog window opens instead of the catalog's root (a series from the Online shelf): address to title. */
+    var browsingStart by mutableStateOf<Pair<String, String>?>(null)
+
+    /** The Series info window of an online series: its catalog and its name there. */
+    var seriesInfo by mutableStateOf<Pair<dev.thorreader.app.opds.Catalog, String>?>(null)
+
+    /** Every download from a catalog: Downloads screen, badge, notification. */
+    val downloads by lazy { dev.thorreader.app.opds.Downloads(this) }
+
+    /** Asks Android for the notification permission (set by the open activity). */
+    var askNotifications: (() -> Unit)? = null
+
+    /** Everything the catalogs hold, for the library's Online shelf. */
+    lateinit var online: dev.thorreader.app.opds.OnlineIndex
+
     /** Manga series chapter maps (Wikipedia + AniList), for the collection views. */
     lateinit var mangaSeries: dev.thorreader.app.manga.MangaSeries
     lateinit var bookSeries: dev.thorreader.app.manga.BookSeries
@@ -193,9 +208,23 @@ class ThorApp : Application() {
             .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6)
             .build()
         importer = Importer(this, db.books(), scope)
+        // Watched folders: also looked at every few minutes while the app is open.
+        scope.launch {
+            while (true) {
+                delay(Settings.WATCH_INTERVAL_MIN * 60_000L)
+                if (settings.autoRefreshFolders && startedActivities > 0) importer.refreshWatched("every ${Settings.WATCH_INTERVAL_MIN} min")
+            }
+        }
+        // Books imported before numbers were read everywhere get theirs, once.
+        scope.launch(Background.dispatcher) { runCatching { importer.fillMissingNumbers() } }
         lookup = dev.thorreader.app.metadata.MetadataLookup(this).also { it.start() }
         progressSync = dev.thorreader.app.sync.ProgressSync(this)
         catalogs = dev.thorreader.app.opds.Catalogs(this)
+        online = dev.thorreader.app.opds.OnlineIndex(this)
+        scope.launch {
+            kotlinx.coroutines.delay(20_000) // after the start's own work
+            online.autoManage("app started")
+        }
         mangaSeries = dev.thorreader.app.manga.MangaSeries(this)
         bookSeries = dev.thorreader.app.manga.BookSeries(this)
         settings.onTextChanged = ::saveBookText
@@ -1019,6 +1048,7 @@ class ThorApp : Application() {
             saverJob = null
             restartScreenSaver()
             onReturn("$who started again")
+            if (settings.autoRefreshFolders) importer.refreshWatched("app visible again")
         }
     }
 
@@ -1089,7 +1119,10 @@ class ThorApp : Application() {
     fun setCompleted(book: Book, completed: Boolean) {
         val at = if (completed) System.currentTimeMillis() else null
         session?.let { if (it.book.id == book.id) it.applyCompleted(at) }
-        scope.launch(Dispatchers.IO) { db.books().setCompleted(book.id, at) }
+        scope.launch(Dispatchers.IO) {
+            db.books().setCompleted(book.id, at)
+            if (completed) launch(Dispatchers.Main) { online.autoManage("marked completed") }
+        }
         Log.i(TAG, "'${book.title}' marked ${if (completed) "completed" else "unread"}")
     }
 
@@ -1107,6 +1140,8 @@ class ThorApp : Application() {
         s.close()
         session = null
         settings.restoreDefaultText()
+        // A volume just finished can now be removed, the next ones downloaded.
+        online.autoManage("book closed")
         keepScreenOn = false // the library lets the screen time out normally
         menuScreen = null
         if (returnToLibrary) setMode(ReadingMode.TOP, showLabel = false)
