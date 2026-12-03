@@ -53,14 +53,32 @@ class ThorApp : Application() {
     /** The Settings tab shown (kept while the app runs, so Settings reopens where you were). */
     var settingsTab by mutableStateOf(dev.thorreader.app.ui.SettingsTab.GENERAL)
 
-    /** Reading progress sync with a KOReader / CrossPoint sync server (Settings → Online). */
+    /** Reading progress sync with a KOReader / CrossPoint sync server (Settings → Sync). */
     lateinit var progressSync: dev.thorreader.app.sync.ProgressSync
 
-    /** OPDS catalogs (Settings → Online → Catalogs). */
+    /** Reading lists: AniList / MyAnimeList (manga), Hardcover (books) (Settings → Reading lists). */
+    lateinit var tracking: dev.thorreader.app.tracking.Tracking
+
+    /** OPDS catalogs (Settings → Catalogs). */
     lateinit var catalogs: dev.thorreader.app.opds.Catalogs
 
     /** The catalog being browsed (over the library), or null. */
     var browsing by mutableStateOf<dev.thorreader.app.opds.Catalog?>(null)
+
+    /** Where the catalog window opens instead of the catalog's root (a series from the Online shelf): address to title. */
+    var browsingStart by mutableStateOf<Pair<String, String>?>(null)
+
+    /** The Series info window of an online series: its catalog and its name there. */
+    var seriesInfo by mutableStateOf<Pair<dev.thorreader.app.opds.Catalog, String>?>(null)
+
+    /** Every download from a catalog: Downloads screen, badge, notification. */
+    val downloads by lazy { dev.thorreader.app.opds.Downloads(this) }
+
+    /** Asks Android for the notification permission (set by the open activity). */
+    var askNotifications: (() -> Unit)? = null
+
+    /** Everything the catalogs hold, for the library's Online shelf. */
+    lateinit var online: dev.thorreader.app.opds.OnlineIndex
 
     /** Manga series chapter maps (Wikipedia + AniList), for the collection views. */
     lateinit var mangaSeries: dev.thorreader.app.manga.MangaSeries
@@ -94,6 +112,9 @@ class ThorApp : Application() {
 
     /** Set by the library while it shows something Back should close (search, a category). */
     var libraryBack: (() -> Boolean)? = null
+
+    /** LB (-1) / RB (+1) in the library: the previous / next shelf (set by the library). */
+    var libraryShoulder: ((Int) -> Unit)? = null
 
     /** Library overlays: the Settings screen and the "Edit info" panel for one book. */
     var settingsOpen by mutableStateOf(false)
@@ -193,9 +214,24 @@ class ThorApp : Application() {
             .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6)
             .build()
         importer = Importer(this, db.books(), scope)
+        // Watched folders: also looked at every few minutes while the app is open.
+        scope.launch {
+            while (true) {
+                delay(Settings.WATCH_INTERVAL_MIN * 60_000L)
+                if (settings.autoRefreshFolders && startedActivities > 0) importer.refreshWatched("every ${Settings.WATCH_INTERVAL_MIN} min")
+            }
+        }
+        // Books imported before numbers were read everywhere get theirs, once.
+        scope.launch(Background.dispatcher) { runCatching { importer.fillMissingNumbers() } }
         lookup = dev.thorreader.app.metadata.MetadataLookup(this).also { it.start() }
         progressSync = dev.thorreader.app.sync.ProgressSync(this)
+        tracking = dev.thorreader.app.tracking.Tracking(this)
         catalogs = dev.thorreader.app.opds.Catalogs(this)
+        online = dev.thorreader.app.opds.OnlineIndex(this)
+        scope.launch {
+            kotlinx.coroutines.delay(20_000) // after the start's own work
+            online.autoManage("app started")
+        }
         mangaSeries = dev.thorreader.app.manga.MangaSeries(this)
         bookSeries = dev.thorreader.app.manga.BookSeries(this)
         settings.onTextChanged = ::saveBookText
@@ -1019,6 +1055,7 @@ class ThorApp : Application() {
             saverJob = null
             restartScreenSaver()
             onReturn("$who started again")
+            if (settings.autoRefreshFolders) importer.refreshWatched("app visible again")
         }
     }
 
@@ -1064,6 +1101,7 @@ class ThorApp : Application() {
         Log.i(TAG, "Leaving: $reason")
         session?.finishTurnNow("leaving: $reason") // lid closed mid-turn: finish instantly (position is saved below)
         progressSync.flush("leaving: $reason") // the X4 can pick up from here right away
+        session?.let { tracking.bookClosed(it.book, "leaving: $reason") } // lid closed: the lists too
         val s = session ?: return
         returnJob?.cancel()
         if (autoBookmarkBook == s.book.id && s.bookmarkHere) return // already done (screen off + stop)
@@ -1089,7 +1127,11 @@ class ThorApp : Application() {
     fun setCompleted(book: Book, completed: Boolean) {
         val at = if (completed) System.currentTimeMillis() else null
         session?.let { if (it.book.id == book.id) it.applyCompleted(at) }
-        scope.launch(Dispatchers.IO) { db.books().setCompleted(book.id, at) }
+        scope.launch(Dispatchers.IO) {
+            db.books().setCompleted(book.id, at)
+            if (completed) launch(Dispatchers.Main) { online.autoManage("marked completed") }
+        }
+        if (completed) tracking.bookClosed(book.copy(completedAt = at, progress = 1f), "marked completed")
         Log.i(TAG, "'${book.title}' marked ${if (completed) "completed" else "unread"}")
     }
 
@@ -1107,6 +1149,8 @@ class ThorApp : Application() {
         s.close()
         session = null
         settings.restoreDefaultText()
+        // A volume just finished can now be removed, the next ones downloaded.
+        online.autoManage("book closed")
         keepScreenOn = false // the library lets the screen time out normally
         menuScreen = null
         if (returnToLibrary) setMode(ReadingMode.TOP, showLabel = false)
@@ -1302,6 +1346,20 @@ class ThorApp : Application() {
                     return true
                 }
             }
+        }
+        // Settings: LB / RB go to the previous / next tab.
+        if (s == null && settingsOpen && (code == KeyEvent.KEYCODE_BUTTON_L1 || code == KeyEvent.KEYCODE_BUTTON_R1)) {
+            if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) {
+                val tabs = dev.thorreader.app.ui.SettingsTab.entries
+                val step = if (code == KeyEvent.KEYCODE_BUTTON_R1) 1 else -1
+                settingsTab = tabs[(settingsTab.ordinal + step + tabs.size) % tabs.size]
+            }
+            return true
+        }
+        // Library: LB / RB go to the previous / next shelf (Library, Completed, Online).
+        if (s == null && libraryShoulder != null && (code == KeyEvent.KEYCODE_BUTTON_L1 || code == KeyEvent.KEYCODE_BUTTON_R1)) {
+            if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) libraryShoulder?.invoke(if (code == KeyEvent.KEYCODE_BUTTON_R1) 1 else -1)
+            return true
         }
         // Library: B closes search / a category / the sort menu (otherwise it's the normal Back).
         if (s == null && code == KeyEvent.KEYCODE_BUTTON_B && libraryBack != null) {

@@ -142,7 +142,7 @@ private fun volumesText(v: IntRange?) = v?.let { if (it.first == it.last) "Vol. 
 
 /** The title and the line under it for a row. */
 private fun texts(r: MangaCollection.Row, status: MangaSeriesMap.Status?): Pair<String, String> = when (r) {
-    is VolumeRow -> "Vol. ${r.volume}" to (r.chapters?.takeIf { it.isNotEmpty() }?.let { rangeText(it.first(), it.last()) } ?: "Chapters not listed yet")
+    is VolumeRow -> "Vol. ${MangaUnits.fmt(r.volume)}" to (r.chapters?.takeIf { it.isNotEmpty() }?.let { rangeText(it.first(), it.last()) } ?: "Chapters not listed yet")
     is ChapterRow -> "Ch. ${MangaUnits.fmt(r.chapter)}" to (r.volume?.let { "in Vol. $it" } ?: "Single chapter")
     is GapRow -> {
         val head = listOfNotNull(volumesText(r.volumes), if (r.from == null) "Earlier chapters" else rangeText(r.from, r.to)).joinToString(" · ")
@@ -421,8 +421,9 @@ fun CollectionScreen(series: String, all: List<Book>) {
     Box(
         Modifier
             .fillMaxSize()
+            .popupFocus()
             .background(Color(0xCC000000))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { close() },
+            .tapOnly { close() },
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -433,11 +434,12 @@ fun CollectionScreen(series: String, all: List<Book>) {
                 .clip(HouseStyle.PanelShape)
                 .background(HouseStyle.PanelBackground)
                 .border(1.dp, HouseStyle.Hairline, HouseStyle.PanelShape)
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                .tapOnly {}
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                PopupFocusAnchor()
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(series, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     CollectionInfoLine(c, loading)
@@ -451,6 +453,8 @@ fun CollectionScreen(series: String, all: List<Book>) {
             } else {
                 CollectionList(c, byId, null, ::inspect, ::read, Modifier.weight(1f, fill = false), withMenu = true)
             }
+            // The volumes a catalog (Suwayomi…) has and the library doesn't: download them here.
+            if (app.catalogs.list.isNotEmpty()) OnlineMissing(series, all)
         }
     }
 }
