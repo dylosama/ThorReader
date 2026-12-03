@@ -131,7 +131,8 @@ server you chose.
   (unpacked comics, page layouts, converted books, saved online answers - limit and
   **Clear cache** in Settings).
 - Permissions: Internet (book info, sync and catalogs), network state (to retry a lookup when
-  you're back online) and vibration (the small tick at the end of a book). Nothing else.
+  you're back online), vibration (the small tick at the end of a book) and notifications (the
+  progress of downloads from a catalog; asked the first time something downloads). Nothing else.
 
 **Network calls** - book info only when **Look up book info online** is on (Settings), HTTPS
 only:
@@ -139,7 +140,9 @@ only:
 | Service | When | What is sent |
 |---|---|---|
 | graphql.anilist.co | manga and unlabelled comics | the series name |
-| openlibrary.org, covers.openlibrary.org | books | the title and author, or the ISBN; cover download |
+| openlibrary.org, covers.openlibrary.org | books; manga volumes | the title and author, or the ISBN; for a manga volume, the series name (or one of its other names) and the volume number; cover download |
+| api.mangaupdates.com | manga, with the manga source on "Best match" or MangaUpdates | the series name |
+| metron.cloud | comics, only if you entered a Metron token | the series name and issue number, your token |
 | comicvine.gamespot.com | comics, only if you entered a key | the series name and issue number, your key |
 | en.wikipedia.org | manga series collections | the series name |
 | www.wikidata.org, query.wikidata.org | book series collections | the series name, or a book's title (for a book with no series) |
@@ -152,7 +155,12 @@ Two features you switch on yourself in **Settings › Online**:
 | Service | When | What is sent |
 |---|---|---|
 | Your sync server (CrossPoint, KOReader or your own) | only after you sign in | your username and a hash of your password; per book, a fingerprint of the file (not the book itself), your position and percentage, and a device name; also the book's title, author and file name (and series, to CrossPoint's server) unless you turn off "Send book title and author" |
-| OPDS catalogs you add | while you browse or search one | your search words; the catalog's login if it needs one |
+| OPDS catalogs you add | while you browse or search one; with the Online tab open, its full list (at most hourly) | your search words; the catalog's login if it needs one |
+
+Catalogs use HTTPS, except a catalog on your own network (a home Suwayomi, Calibre, Kavita or
+Komga server: localhost, 10.x, 172.16-31.x, 192.168.x, .local / .lan names), which may use plain
+http - and then only to addresses on that same network. A login sent to such a server travels
+unencrypted on your network.
 
 **Safety**
 
@@ -202,8 +210,10 @@ Thor Reader is free software, licensed under the **GNU Affero General Public Lic
   CBZ and CB7 comics. Apache License 2.0.
 - **[XZ for Java](https://tukaani.org/xz/java.html)** — LZMA/7z decompression. Zero-Clause BSD
   (0BSD) licence.
-- Online book info: [AniList](https://anilist.co) (manga), [Open Library](https://openlibrary.org)
-  (books) and [ComicVine](https://comicvine.gamespot.com) (comics, with your own key). Metadata only.
+- Online book info: [AniList](https://anilist.co) and [MangaUpdates](https://www.mangaupdates.com)
+  (manga), [Open Library](https://openlibrary.org) (books, manga volumes),
+  [Metron](https://metron.cloud) and [ComicVine](https://comicvine.gamespot.com) (comics, with your
+  own token / key). Metadata only.
 - **[commonmark-java](https://github.com/commonmark/commonmark-java)** — Markdown to HTML (used
   when MuPDF can't open a .md file itself). BSD 2-Clause licence.
 - Apache Commons Compress also reads CBT (tar) comics.

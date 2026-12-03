@@ -106,7 +106,8 @@ fun LibraryScreen() {
     val loaded by flow.collectAsStateWithLifecycle(initialValue = null)
     val books = loaded ?: emptyList()
 
-    val shelf = settings.shelf
+    // Online only while there are catalogs to show.
+    val shelf = settings.shelf.takeUnless { it == Shelf.ONLINE && app.catalogs.list.isEmpty() } ?: Shelf.LIBRARY
     val view = settings.libraryView
     // The flat list and the books inside a group use the last flat sort chosen.
     val sort = settings.flatSort
@@ -157,9 +158,34 @@ fun LibraryScreen() {
 
     // Library shows every book (completed ones too, with their star); Completed only the finished ones.
     val onShelf = if (shelf == Shelf.COMPLETED) books.filter { it.completed } else books
+    // Its count in the switch: what was found, once the shelf has been opened (or saved before).
+    LaunchedEffect(app.catalogs.list.size) { if (app.catalogs.list.isNotEmpty()) app.online.refresh(fetch = false) }
     val q = query.trim()
-    val searched = if (q.isEmpty()) onShelf else onShelf.filter { b ->
+    val searched = (if (q.isEmpty()) onShelf else onShelf.filter { b ->
         b.title.contains(q, true) || b.author?.contains(q, true) == true || b.series?.contains(q, true) == true
+    }).filter { app.libraryFilter.matches(it) } // the Filters pop-up (Y)
+    // Y: the Filters pop-up, unless another pop-up is open.
+    DisposableEffect(Unit) {
+        app.libraryY = {
+            val other = app.settingsOpen || app.browsing != null || app.collection != null || app.editInfoBook != null ||
+                app.lookup.reviewing != null || app.seriesInfo != null || app.downloads.screenOpen
+            if (!other) app.filtersOpen = !app.filtersOpen
+        }
+        onDispose { app.libraryY = null }
+    }
+    // LB / RB: the previous / next shelf, unless a pop-up is open.
+    DisposableEffect(Unit) {
+        app.libraryShoulder = { step ->
+            val other = app.settingsOpen || app.browsing != null || app.collection != null || app.editInfoBook != null ||
+                app.lookup.reviewing != null || app.seriesInfo != null || app.downloads.screenOpen || app.filtersOpen
+            if (!other) {
+                val shelves = Shelf.entries.filter { it != Shelf.ONLINE || app.catalogs.list.isNotEmpty() }
+                val current = shelves.indexOf(settings.shelf).coerceAtLeast(0)
+                settings.updateShelf(shelves[(current + step + shelves.size) % shelves.size])
+                category = null
+            }
+        }
+        onDispose { app.libraryShoulder = null }
     }
     // "Needs review": books the online lookup couldn't match confidently.
     val reviewCount = searched.count { it.needsReview }
@@ -199,7 +225,10 @@ fun LibraryScreen() {
         Box(Modifier.fillMaxWidth().height(48.dp)) {
             Column(Modifier.align(Alignment.CenterStart).widthIn(max = 230.dp)) {
                 app.importer.status?.let { HouseBadge(it) }
-                if (app.importer.status == null) app.lookup.status?.let { HouseProgressBadge(it) }
+                // Downloads first (tap: the Downloads screen), else the info lookup's progress.
+                if (app.importer.status == null) {
+                    if (app.downloads.active.isNotEmpty()) DownloadsBadge() else app.lookup.status?.let { HouseProgressBadge(it) }
+                }
             }
             AnimatedContent(
                 targetState = searchOpen,
@@ -218,7 +247,7 @@ fun LibraryScreen() {
                     }, modifier = Modifier.width(420.dp))
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ShelfSwitch(shelf, books.size, books.count { it.completed }) {
+                        ShelfSwitch(shelf, books.size, books.count { it.completed }, app.online.count().takeIf { app.catalogs.list.isNotEmpty() }) {
                             settings.updateShelf(it)
                             category = null
                         }
@@ -231,8 +260,12 @@ fun LibraryScreen() {
         }
         Spacer(Modifier.height(10.dp))
 
-        // --- one row: sort the list, or group it (both shelves) ---
-        LibraryRow(reviewCount, reviewOnly, onReview = { reviewOnly = !reviewOnly }) {
+        // --- one row: sort the list, or group it (Library and Completed; Online has its own) ---
+        if (shelf != Shelf.ONLINE) LibraryRow(
+            reviewCount, reviewOnly, onReview = { reviewOnly = !reviewOnly },
+            filterCount = app.libraryFilter.count, onFilters = { app.filtersOpen = true },
+            onChooseMatches = { app.lookup.reviewing = searched.filter { it.needsReview }.map { it.id } },
+        ) {
             settings.tapChip(it)
             category = null
         }
@@ -244,12 +277,19 @@ fun LibraryScreen() {
 
         val cat = category
         when {
+            shelf == Shelf.ONLINE -> OnlineShelf(query, books)
             loaded == null -> Unit
             onShelf.isEmpty() -> EmptyMessage(
                 if (shelf == Shelf.COMPLETED) "No completed books yet.\nA book moves here when you reach its last page,\nor with \"Mark as completed\" in its popup."
                 else "No books yet.",
             )
-            matching.isEmpty() -> EmptyMessage(if (reviewOnly) "Nothing needs review." else "Nothing matches \"$q\".")
+            matching.isEmpty() -> EmptyMessage(
+                when {
+                    reviewOnly -> "Nothing needs review."
+                    app.libraryFilter.count > 0 -> "Nothing matches the filters.\nY changes them."
+                    else -> "Nothing matches \"$q\"."
+                },
+            )
             view == LibraryView.ALL -> BookList(sorted, app.tutorialShows(TutorialStep.OPEN_BOOK))
             cat != null -> {
                 val inCat = LibraryLogic.booksIn(matching, view, cat, sort, asc)
@@ -297,8 +337,12 @@ fun LibraryScreen() {
     }
     if (app.settingsOpen) SettingsPanel()
     app.browsing?.let { c -> androidx.compose.runtime.key(c.id) { CatalogBrowser(c) } }
+    app.seriesInfo?.let { (c, t) -> androidx.compose.runtime.key(c.id, t) { SeriesInfoPanel(c, t, books) } }
+    if (app.downloads.screenOpen) DownloadsPanel()
+    if (app.filtersOpen) FiltersPanel(shelf, books)
     app.collection?.let { s -> androidx.compose.runtime.key(s) { CollectionScreen(s, books) } }
     app.editInfoBook?.let { b -> androidx.compose.runtime.key(b.id) { EditInfoPanel(b) } }
+    app.lookup.reviewing?.let { ids -> androidx.compose.runtime.key(ids) { ReviewPanel(ids) } }
     }
 }
 
@@ -434,9 +478,9 @@ private fun CategoryList(
     }
 }
 
-/** Segmented "Library | Completed" switch. */
+/** Segmented "Library | Completed [| Online]" switch ([onlineCount] null: no catalogs, no Online). */
 @Composable
-private fun ShelfSwitch(current: Shelf, libraryCount: Int, completedCount: Int, onSelect: (Shelf) -> Unit) {
+private fun ShelfSwitch(current: Shelf, libraryCount: Int, completedCount: Int, onlineCount: Int?, onSelect: (Shelf) -> Unit) {
     Row(
         Modifier
             .clip(RoundedCornerShape(50))
@@ -444,9 +488,13 @@ private fun ShelfSwitch(current: Shelf, libraryCount: Int, completedCount: Int, 
             .border(1.dp, HouseStyle.Hairline, RoundedCornerShape(50))
             .padding(3.dp),
     ) {
-        Shelf.entries.forEach { s ->
+        Shelf.entries.filter { it != Shelf.ONLINE || onlineCount != null }.forEach { s ->
             val selected = s == current
-            val count = if (s == Shelf.LIBRARY) libraryCount else completedCount
+            val count = when (s) {
+                Shelf.LIBRARY -> libraryCount
+                Shelf.COMPLETED -> completedCount
+                Shelf.ONLINE -> onlineCount ?: 0
+            }
             Text(
                 "${s.label}  $count",
                 color = if (selected) OnAccent else Color.White,
@@ -880,14 +928,14 @@ private fun AddPopup(close: () -> Unit) {
     ) {
         PopupItem(focusRequester = first, onClick = { close(); host?.pickFiles() }) { PopupText("Add files") }
         PopupItem(onClick = { close(); host?.pickFolder() }) { PopupText("Add folder") }
-        // OPDS: straight into the one catalog, else Settings → Online to pick / add one.
+        // OPDS: straight into the one catalog, else Settings → Catalogs to pick / add one.
         PopupItem(onClick = {
             close()
             val saved = app.catalogs.list
             if (saved.size == 1) {
                 app.browsing = saved[0]
             } else {
-                app.settingsTab = SettingsTab.ONLINE
+                app.settingsTab = SettingsTab.CATALOGS
                 app.settingsOpen = true
             }
         }) { PopupText("Get books from a catalog") }
@@ -902,7 +950,11 @@ private fun AddPopup(close: () -> Unit) {
  * chip in view. (Chip look unchanged from the step-14 sort row.)
  */
 @Composable
-private fun LibraryRow(reviewCount: Int, reviewOnly: Boolean, onReview: () -> Unit, onChip: (LibraryChip) -> Unit) {
+private fun LibraryRow(
+    reviewCount: Int, reviewOnly: Boolean, onReview: () -> Unit,
+    filterCount: Int, onFilters: () -> Unit,
+    onChooseMatches: () -> Unit, onChip: (LibraryChip) -> Unit,
+) {
     val settings = ThorApp.instance.settings
     val current = settings.libraryChip
     val asc = settings.chipAscending
@@ -926,6 +978,8 @@ private fun LibraryRow(reviewCount: Int, reviewOnly: Boolean, onReview: () -> Un
             RowChip(if (active) "${c.label} ${if (asc) "↑" else "↓"}" else c.label, active) { onChip(c) }
         }
         if (reviewCount > 0) item { RowChip("Needs review ($reviewCount)", reviewOnly, onReview) }
+        if (reviewCount > 0) item { RowChip("Choose matches", false, onChooseMatches) }
+        item { RowChip(if (filterCount > 0) "Filters ($filterCount) · Y" else "Filters · Y", filterCount > 0, onFilters) }
     }
 }
 
